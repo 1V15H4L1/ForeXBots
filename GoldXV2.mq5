@@ -1,7 +1,6 @@
 //+------------------------------------------------------------------+
-//| GoldTrendRider V2                                                |
-//| XAUUSD $1 Breakout Scalper EA                                    |
-//| MT5 Expert Advisor                                               |
+//| GoldTrendRider V1                                                |
+//| XAUUSD Breakout Scalper EA                                      |
 //+------------------------------------------------------------------+
 #property strict
 
@@ -9,27 +8,30 @@
 
 CTrade trade;
 
-//-------------------------------------------------------------------
+//==================================================================
 // INPUTS
-//-------------------------------------------------------------------
-input double Lots                  = 0.01;
+//==================================================================
 
-input double EntryDistance         = 1.00;   // Pending order distance
-input double InitialSLDistance     = 1.00;   // Initial SL distance
-input double BreakevenTrigger      = 0.50;   // Profit required for BE
-input double TrailingDistance      = 0.50;   // Trailing distance
+input double Lots              = 0.01;
 
-input ulong  MagicNumber            = 260821;
+input double EntryDistance     = 1.00;
+input double InitialSLDistance = 1.00;
+input double BreakevenTrigger  = 0.50;
+input double TrailingDistance  = 0.50;
 
-input bool   OneCyclePerBar         = false;
-input ENUM_TIMEFRAMES CycleTF       = PERIOD_M1;
+input ulong MagicNumber        = 260821;
 
-//-------------------------------------------------------------------
+input bool OneCyclePerBar      = false;
+input ENUM_TIMEFRAMES CycleTF  = PERIOD_M1;
+
+
+//==================================================================
 // STATE
-//-------------------------------------------------------------------
+//==================================================================
+
 enum EAState
 {
-   STATE_IDLE,
+   STATE_IDLE = 0,
    STATE_WAITING,
    STATE_BUY,
    STATE_SELL
@@ -37,297 +39,292 @@ enum EAState
 
 EAState state = STATE_IDLE;
 
-double cyclePrice = 0.0;
-
 ulong buyStopTicket  = 0;
 ulong sellStopTicket = 0;
 
 bool trailingActive = false;
 
-//-------------------------------------------------------------------
+datetime lastCycleBar = 0;
+
+
+//==================================================================
 // INITIALIZATION
-//-------------------------------------------------------------------
+//==================================================================
+
 int OnInit()
 {
    trade.SetExpertMagicNumber(MagicNumber);
 
-   Print("GoldTrendRider V1 initialized.");
+   Print("==========================================");
+   Print("GoldTrendRider V1 initialized");
+   Print("Symbol: ", _Symbol);
+   Print("Lots: ", DoubleToString(Lots, 2));
+   Print("Entry Distance: $", DoubleToString(EntryDistance, 2));
+   Print("Initial SL: $", DoubleToString(InitialSLDistance, 2));
+   Print("BE Trigger: $", DoubleToString(BreakevenTrigger, 2));
+   Print("Trailing: $", DoubleToString(TrailingDistance, 2));
+   Print("Magic: ", MagicNumber);
+   Print("==========================================");
 
    return(INIT_SUCCEEDED);
 }
 
-//-------------------------------------------------------------------
+
+//==================================================================
 // DEINITIALIZATION
-//-------------------------------------------------------------------
+//==================================================================
+
 void OnDeinit(const int reason)
 {
    Print("GoldTrendRider V1 stopped.");
 }
 
-//-------------------------------------------------------------------
+
+//==================================================================
 // MAIN TICK
-//-------------------------------------------------------------------
+//==================================================================
+
 void OnTick()
 {
    // ---------------------------------------------------------------
-   // Check if we currently have an active position
+   // If position exists, manage it
    // ---------------------------------------------------------------
+
    if(HasOurPosition())
    {
       ManagePosition();
       return;
    }
 
+
    // ---------------------------------------------------------------
-   // If no position, check pending orders
+   // If pending orders exist, wait
    // ---------------------------------------------------------------
+
    if(HasOurPendingOrders())
    {
       state = STATE_WAITING;
       return;
    }
 
+
    // ---------------------------------------------------------------
-   // No position + no pending orders = start new cycle
+   // No position + no pending orders
+   // Start next cycle
    // ---------------------------------------------------------------
+
    StartNewCycle();
 }
 
-//-------------------------------------------------------------------
+
+//==================================================================
 // TRADE TRANSACTION
 //
-// Used to detect the ACTUAL execution price of a pending order.
-// This allows the EA to set the initial SL exactly $1 away from
-// the actual broker fill price.
-//-------------------------------------------------------------------
+// Detect actual execution of pending BUY STOP / SELL STOP.
+// Then reset SL using ACTUAL execution price.
+//==================================================================
+
 void OnTradeTransaction(
    const MqlTradeTransaction& trans,
    const MqlTradeRequest& request,
    const MqlTradeResult& result
 )
 {
-   // We only care about newly added deals
+   // Only interested in new deals
    if(trans.type != TRADE_TRANSACTION_DEAL_ADD)
       return;
 
    if(trans.deal == 0)
       return;
 
-   // Select the deal from history
+
+   // ---------------------------------------------------------------
+   // Select deal
+   // ---------------------------------------------------------------
+
    if(!HistoryDealSelect(trans.deal))
       return;
 
-   string symbol =
-      HistoryDealGetString(
-         trans.deal,
-         DEAL_SYMBOL
-      );
 
-   long magic =
-      HistoryDealGetInteger(
-         trans.deal,
-         DEAL_MAGIC
-      );
+   // ---------------------------------------------------------------
+   // Check symbol
+   // ---------------------------------------------------------------
 
-   // Only our symbol
+   string symbol = HistoryDealGetString(
+      trans.deal,
+      DEAL_SYMBOL
+   );
+
    if(symbol != _Symbol)
       return;
 
-   // Only our EA
+
+   // ---------------------------------------------------------------
+   // Check magic
+   // ---------------------------------------------------------------
+
+   long magic = HistoryDealGetInteger(
+      trans.deal,
+      DEAL_MAGIC
+   );
+
    if(magic != (long)MagicNumber)
       return;
 
+
    // ---------------------------------------------------------------
-   // Check that this deal is an ENTRY
+   // Check deal entry
    // ---------------------------------------------------------------
-   long entryType =
-      HistoryDealGetInteger(
-         trans.deal,
-         DEAL_ENTRY
-      );
+
+   long entryType = HistoryDealGetInteger(
+      trans.deal,
+      DEAL_ENTRY
+   );
 
    if(entryType != DEAL_ENTRY_IN)
       return;
 
-   // ---------------------------------------------------------------
-   // Get actual execution type
-   // ---------------------------------------------------------------
-   long dealType =
-      HistoryDealGetInteger(
-         trans.deal,
-         DEAL_TYPE
-      );
 
-   // Only BUY / SELL
+   // ---------------------------------------------------------------
+   // Get deal type
+   // ---------------------------------------------------------------
+
+   long dealType = HistoryDealGetInteger(
+      trans.deal,
+      DEAL_TYPE
+   );
+
    if(dealType != DEAL_TYPE_BUY &&
       dealType != DEAL_TYPE_SELL)
    {
       return;
    }
 
+
    // ---------------------------------------------------------------
    // ACTUAL BROKER EXECUTION PRICE
    // ---------------------------------------------------------------
-   double actualEntry =
-      HistoryDealGetDouble(
-         trans.deal,
-         DEAL_PRICE
-      );
+
+   double actualEntry = HistoryDealGetDouble(
+      trans.deal,
+      DEAL_PRICE
+   );
 
    if(actualEntry <= 0.0)
       return;
 
-   Print(
-      "================================================="
-   );
+
+   Print("------------------------------------------");
+   Print("NEW POSITION EXECUTED");
+
+   if(dealType == DEAL_TYPE_BUY)
+      Print("Direction: BUY");
+   else
+      Print("Direction: SELL");
 
    Print(
-      "NEW POSITION EXECUTED"
+      "Actual execution: ",
+      DoubleToString(actualEntry, PriceDigits())
    );
 
-   Print(
-      "Type: ",
-      dealType == DEAL_TYPE_BUY ? "BUY" : "SELL"
-   );
-
-   Print(
-      "Actual Entry Price: ",
-      DoubleToString(
-         actualEntry,
-         (int)SymbolInfoInteger(
-            _Symbol,
-            SYMBOL_DIGITS
-         )
-      )
-   );
 
    // ---------------------------------------------------------------
-   // Find our active position
+   // Find our position
    // ---------------------------------------------------------------
+
    ulong positionTicket = GetOurPositionTicket();
 
    if(positionTicket == 0)
    {
-      Print(
-         "WARNING: Position ticket not found after execution."
-      );
-
+      Print("WARNING: Position ticket not found.");
       return;
    }
 
+
    if(!PositionSelectByTicket(positionTicket))
+   {
+      Print("WARNING: Could not select position.");
       return;
+   }
+
 
    // ---------------------------------------------------------------
-   // Calculate EXACT $1 initial SL from ACTUAL fill
+   // Calculate EXACT initial SL from actual fill
    // ---------------------------------------------------------------
+
    double newSL = 0.0;
 
    if(dealType == DEAL_TYPE_BUY)
    {
-      newSL =
-         NormalizePrice(
-            actualEntry - InitialSLDistance
-         );
-   }
-   else
-   if(dealType == DEAL_TYPE_SELL)
-   {
-      newSL =
-         NormalizePrice(
-            actualEntry + InitialSLDistance
-         );
-   }
-
-   // ---------------------------------------------------------------
-   // Check broker stop-distance rules before modification
-   // ---------------------------------------------------------------
-   if(!CheckPositionSLDistance(
-         dealType,
-         newSL
-      ))
-   {
-      Print(
-         "WARNING: Exact $",
-         DoubleToString(
-            InitialSLDistance,
-            2
-         ),
-         " SL violates broker minimum stop distance."
+      newSL = NormalizePrice(
+         actualEntry - InitialSLDistance
       );
-
-      // We do NOT silently move the SL farther away.
-      // The provisional pending-order SL remains in place.
    }
    else
    {
-      if(ModifyPositionSL(
-            positionTicket,
-            newSL
-         ))
+      newSL = NormalizePrice(
+         actualEntry + InitialSLDistance
+      );
+   }
+
+
+   // ---------------------------------------------------------------
+   // Check broker stop-distance restrictions
+   // ---------------------------------------------------------------
+
+   if(CheckPositionSLDistance(dealType, newSL))
+   {
+      if(ModifyPositionSL(positionTicket, newSL))
       {
-         double actualRiskDistance = 0.0;
-
-         double positionEntry =
-            PositionGetDouble(
-               POSITION_PRICE_OPEN
-            );
-
-         if(dealType == DEAL_TYPE_BUY)
-         {
-            actualRiskDistance =
-               positionEntry - newSL;
-         }
-         else
-         {
-            actualRiskDistance =
-               newSL - positionEntry;
-         }
-
          Print(
-            "INITIAL SL UPDATED"
+            "Initial SL corrected from actual execution."
          );
 
          Print(
-            "Position Entry: ",
-            DoubleToString(
-               positionEntry,
-               (int)SymbolInfoInteger(
-                  _Symbol,
-                  SYMBOL_DIGITS
-               )
-            )
+            "Actual Entry: ",
+            DoubleToString(actualEntry, PriceDigits())
          );
 
          Print(
             "New SL: ",
-            DoubleToString(
-               newSL,
-               (int)SymbolInfoInteger(
-                  _Symbol,
-                  SYMBOL_DIGITS
-               )
-            )
+            DoubleToString(newSL, PriceDigits())
          );
 
          Print(
-            "Actual SL Distance: $",
+            "SL Distance: $",
             DoubleToString(
-               actualRiskDistance,
+               MathAbs(actualEntry - newSL),
                2
             )
          );
       }
    }
+   else
+   {
+      Print(
+         "WARNING: Exact initial SL rejected by broker stop-distance rules."
+      );
+
+      Print(
+         "Requested SL: ",
+         DoubleToString(newSL, PriceDigits())
+      );
+
+      // The provisional SL remains in place.
+   }
+
 
    // ---------------------------------------------------------------
-   // Cancel opposite pending orders
+   // Cancel opposite pending order
    // ---------------------------------------------------------------
+
    CancelOppositeOrders();
+
 
    // ---------------------------------------------------------------
    // Update state
    // ---------------------------------------------------------------
+
    if(dealType == DEAL_TYPE_BUY)
       state = STATE_BUY;
    else
@@ -335,294 +332,231 @@ void OnTradeTransaction(
 
    trailingActive = false;
 
-   Print(
-      "================================================="
-   );
+   Print("------------------------------------------");
 }
 
-//-------------------------------------------------------------------
+
+//==================================================================
 // START NEW CYCLE
-//-------------------------------------------------------------------
+//==================================================================
+
 void StartNewCycle()
 {
-   double bid =
-      SymbolInfoDouble(
-         _Symbol,
-         SYMBOL_BID
-      );
+   // ---------------------------------------------------------------
+   // Optional one-cycle-per-bar protection
+   // ---------------------------------------------------------------
 
-   double ask =
-      SymbolInfoDouble(
-         _Symbol,
-         SYMBOL_ASK
-      );
-
-   if(bid <= 0.0 ||
-      ask <= 0.0)
+   if(OneCyclePerBar)
    {
-      return;
+      datetime currentBar = iTime(
+         _Symbol,
+         CycleTF,
+         0
+      );
+
+      if(currentBar == 0)
+         return;
+
+      if(currentBar == lastCycleBar)
+         return;
+
+      lastCycleBar = currentBar;
    }
 
+
    // ---------------------------------------------------------------
-   // IMPORTANT:
-   //
-   // BUY STOP is triggered by ASK.
-   // SELL STOP is triggered by BID.
-   //
-   // Therefore we calculate each pending order from its respective
-   // executable side rather than using the mid-price.
+   // Current market prices
    // ---------------------------------------------------------------
 
-   cyclePrice =
-      (bid + ask) / 2.0;
+   double bid = SymbolInfoDouble(
+      _Symbol,
+      SYMBOL_BID
+   );
 
-   double buyEntry =
-      NormalizePrice(
-         ask + EntryDistance
-      );
+   double ask = SymbolInfoDouble(
+      _Symbol,
+      SYMBOL_ASK
+   );
 
-   double sellEntry =
-      NormalizePrice(
-         bid - EntryDistance
-      );
+   if(bid <= 0.0 || ask <= 0.0)
+      return;
+
+
+   // ---------------------------------------------------------------
+   // IMPORTANT
+   //
+   // BUY STOP uses ASK.
+   // SELL STOP uses BID.
+   // ---------------------------------------------------------------
+
+   double buyEntry = NormalizePrice(
+      ask + EntryDistance
+   );
+
+   double sellEntry = NormalizePrice(
+      bid - EntryDistance
+   );
+
 
    // ---------------------------------------------------------------
    // Provisional SL
    //
-   // This is based on the requested pending price and provides
-   // protection immediately if the pending order triggers.
+   // This is based on requested pending-entry price.
    //
-   // OnTradeTransaction() will immediately recalculate it using
-   // the ACTUAL broker execution price.
+   // OnTradeTransaction() immediately recalculates SL using
+   // the ACTUAL execution price.
    // ---------------------------------------------------------------
 
-   double buySL =
-      NormalizePrice(
-         buyEntry - InitialSLDistance
-      );
-
-   double sellSL =
-      NormalizePrice(
-         sellEntry + InitialSLDistance
-      );
-
-   // ---------------------------------------------------------------
-   // Print cycle information
-   // ---------------------------------------------------------------
-   Print(
-      "-------------------------------------------------"
+   double buySL = NormalizePrice(
+      buyEntry - InitialSLDistance
    );
 
-   Print(
-      "NEW CYCLE"
+   double sellSL = NormalizePrice(
+      sellEntry + InitialSLDistance
    );
+
+
+   // ---------------------------------------------------------------
+   // Log market conditions
+   // ---------------------------------------------------------------
+
+   Print("------------------------------------------");
+   Print("NEW CYCLE");
 
    Print(
       "Bid: ",
-      DoubleToString(
-         bid,
-         (int)SymbolInfoInteger(
-            _Symbol,
-            SYMBOL_DIGITS
-         )
-      )
+      DoubleToString(bid, PriceDigits())
    );
 
    Print(
       "Ask: ",
-      DoubleToString(
-         ask,
-         (int)SymbolInfoInteger(
-            _Symbol,
-            SYMBOL_DIGITS
-         )
-      )
+      DoubleToString(ask, PriceDigits())
    );
 
    Print(
       "Spread: $",
-      DoubleToString(
-         ask - bid,
-         2
-      )
+      DoubleToString(ask - bid, 2)
    );
 
    Print(
-      "BUY STOP = ASK + $",
-      DoubleToString(
-         EntryDistance,
-         2
-      ),
-      " = ",
-      DoubleToString(
-         buyEntry,
-         (int)SymbolInfoInteger(
-            _Symbol,
-            SYMBOL_DIGITS
-         )
-      )
+      "BUY STOP: ",
+      DoubleToString(buyEntry, PriceDigits())
    );
 
    Print(
-      "SELL STOP = BID - $",
-      DoubleToString(
-         EntryDistance,
-         2
-      ),
-      " = ",
-      DoubleToString(
-         sellEntry,
-         (int)SymbolInfoInteger(
-            _Symbol,
-            SYMBOL_DIGITS
-         )
-      );
+      "SELL STOP: ",
+      DoubleToString(sellEntry, PriceDigits())
+   );
+
 
    // ---------------------------------------------------------------
-   // Check broker minimum stop distance
+   // Validate pending order distances
    // ---------------------------------------------------------------
+
    if(!CheckStopDistance(buyEntry))
    {
-      Print(
-         "Buy Stop too close to market."
-      );
-
+      Print("BUY STOP too close to market.");
       return;
    }
 
    if(!CheckStopDistance(sellEntry))
    {
-      Print(
-         "Sell Stop too close to market."
-      );
-
+      Print("SELL STOP too close to market.");
       return;
    }
 
+
    // ---------------------------------------------------------------
-   // Place BUY STOP
+   // BUY STOP
    // ---------------------------------------------------------------
-   bool buyPlaced =
-      trade.BuyStop(
-         Lots,
-         buyEntry,
-         _Symbol,
-         buySL,
-         0.0,
-         ORDER_TIME_GTC,
-         0,
-         "GoldTrendRider BUY"
-      );
+
+   bool buyPlaced = trade.BuyStop(
+      Lots,
+      buyEntry,
+      _Symbol,
+      buySL,
+      0.0,
+      ORDER_TIME_GTC,
+      0,
+      "GoldTrendRider BUY"
+   );
+
 
    if(buyPlaced)
    {
-      buyStopTicket =
-         trade.ResultOrder();
+      buyStopTicket = trade.ResultOrder();
 
-      Print(
-         "BUY STOP placed"
-      );
-
-      Print(
-         "Entry: ",
-         DoubleToString(
-            buyEntry,
-            (int)SymbolInfoInteger(
-               _Symbol,
-               SYMBOL_DIGITS
-            )
-         )
-      );
-
-      Print(
-         "Provisional SL: ",
-         DoubleToString(
-            buySL,
-            (int)SymbolInfoInteger(
-               _Symbol,
-               SYMBOL_DIGITS
-            )
-         )
-      );
-
+      Print("BUY STOP placed.");
       Print(
          "Ticket: ",
          buyStopTicket
       );
+
+      Print(
+         "Entry: ",
+         DoubleToString(buyEntry, PriceDigits())
+      );
+
+      Print(
+         "Provisional SL: ",
+         DoubleToString(buySL, PriceDigits())
+      );
    }
    else
    {
-      Print(
-         "BUY STOP failed."
-      );
-
+      Print("BUY STOP FAILED.");
       Print(
          "Retcode: ",
          trade.ResultRetcode()
       );
 
       Print(
-         "Description: ",
+         "Error: ",
          trade.ResultRetcodeDescription()
       );
    }
 
+
    // ---------------------------------------------------------------
-   // Place SELL STOP
+   // SELL STOP
    // ---------------------------------------------------------------
-   bool sellPlaced =
-      trade.SellStop(
-         Lots,
-         sellEntry,
-         _Symbol,
-         sellSL,
-         0.0,
-         ORDER_TIME_GTC,
-         0,
-         "GoldTrendRider SELL"
-      );
+
+   bool sellPlaced = trade.SellStop(
+      Lots,
+      sellEntry,
+      _Symbol,
+      sellSL,
+      0.0,
+      ORDER_TIME_GTC,
+      0,
+      "GoldTrendRider SELL"
+   );
+
 
    if(sellPlaced)
    {
-      sellStopTicket =
-         trade.ResultOrder();
+      sellStopTicket = trade.ResultOrder();
 
-      Print(
-         "SELL STOP placed"
-      );
-
-      Print(
-         "Entry: ",
-         DoubleToString(
-            sellEntry,
-            (int)SymbolInfoInteger(
-               _Symbol,
-               SYMBOL_DIGITS
-            )
-         )
-      );
-
-      Print(
-         "Provisional SL: ",
-         DoubleToString(
-            sellSL,
-            (int)SymbolInfoInteger(
-               _Symbol,
-               SYMBOL_DIGITS
-            )
-         )
-      );
+      Print("SELL STOP placed.");
 
       Print(
          "Ticket: ",
          sellStopTicket
       );
+
+      Print(
+         "Entry: ",
+         DoubleToString(sellEntry, PriceDigits())
+      );
+
+      Print(
+         "Provisional SL: ",
+         DoubleToString(sellSL, PriceDigits())
+      );
    }
    else
    {
-      Print(
-         "SELL STOP failed."
-      );
+      Print("SELL STOP FAILED.");
 
       Print(
          "Retcode: ",
@@ -630,28 +564,27 @@ void StartNewCycle()
       );
 
       Print(
-         "Description: ",
+         "Error: ",
          trade.ResultRetcodeDescription()
       );
    }
 
-   state =
-      STATE_WAITING;
+
+   state = STATE_WAITING;
 
    trailingActive = false;
 
-   Print(
-      "-------------------------------------------------"
-   );
+   Print("------------------------------------------");
 }
 
-//-------------------------------------------------------------------
-// MANAGE ACTIVE POSITION
-//-------------------------------------------------------------------
+
+//==================================================================
+// MANAGE POSITION
+//==================================================================
+
 void ManagePosition()
 {
-   ulong ticket =
-      GetOurPositionTicket();
+   ulong ticket = GetOurPositionTicket();
 
    if(ticket == 0)
       return;
@@ -659,157 +592,173 @@ void ManagePosition()
    if(!PositionSelectByTicket(ticket))
       return;
 
-   long positionType =
-      PositionGetInteger(
-         POSITION_TYPE
-      );
 
-   double entryPrice =
-      PositionGetDouble(
-         POSITION_PRICE_OPEN
-      );
+   long positionType = PositionGetInteger(
+      POSITION_TYPE
+   );
 
-   double currentSL =
-      PositionGetDouble(
-         POSITION_SL
-      );
+   double entryPrice = PositionGetDouble(
+      POSITION_PRICE_OPEN
+   );
 
-   double bid =
-      SymbolInfoDouble(
-         _Symbol,
-         SYMBOL_BID
-      );
+   double currentSL = PositionGetDouble(
+      POSITION_SL
+   );
 
-   double ask =
-      SymbolInfoDouble(
-         _Symbol,
-         SYMBOL_ASK
-      );
+   double bid = SymbolInfoDouble(
+      _Symbol,
+      SYMBOL_BID
+   );
 
-   // ===============================================================
-   // BUY POSITION
-   // ===============================================================
+   double ask = SymbolInfoDouble(
+      _Symbol,
+      SYMBOL_ASK
+   );
+
+
+   //================================================================
+   // BUY
+   //================================================================
+
    if(positionType == POSITION_TYPE_BUY)
    {
       state = STATE_BUY;
 
-      // BUY profit is measured from BID
-      double profitDistance =
-         bid - entryPrice;
+      // BUY profit is based on BID
+      double profitDistance = bid - entryPrice;
 
-      // ------------------------------------------------------------
-      // Activate trailing after +$0.50
-      // ------------------------------------------------------------
+
+      // -------------------------------------------------------------
+      // Activate BE / trailing at +$0.50
+      // -------------------------------------------------------------
+
       if(profitDistance >= BreakevenTrigger)
       {
          trailingActive = true;
 
-         double newSL;
 
-         // ---------------------------------------------------------
+         // ----------------------------------------------------------
          // First move to BE
-         // ---------------------------------------------------------
-         if(currentSL < entryPrice ||
-            currentSL == 0.0)
-         {
-            newSL =
-               NormalizePrice(
-                  entryPrice
-               );
+         // ----------------------------------------------------------
 
-            ModifyPositionSL(
-               ticket,
-               newSL
+         if(currentSL == 0.0 ||
+            currentSL < entryPrice)
+         {
+            double breakEvenSL = NormalizePrice(
+               entryPrice
             );
 
-            // Refresh current SL after modification
-            if(PositionSelectByTicket(ticket))
+            if(ModifyPositionSL(
+                  ticket,
+                  breakEvenSL
+               ))
             {
-               currentSL =
-                  PositionGetDouble(
-                     POSITION_SL
-                  );
+               currentSL = breakEvenSL;
+
+               Print(
+                  "BUY SL moved to BE: ",
+                  DoubleToString(
+                     breakEvenSL,
+                     PriceDigits()
+                  )
+               );
             }
          }
 
-         // ---------------------------------------------------------
-         // Dynamic trailing
+
+         // ----------------------------------------------------------
+         // Dynamic BUY trailing
          //
-         // BUY SL = current BID - $0.50
-         // ---------------------------------------------------------
-         newSL =
-            NormalizePrice(
-               bid - TrailingDistance
-            );
+         // SL = current BID - $0.50
+         // ----------------------------------------------------------
+
+         double newSL = NormalizePrice(
+            bid - TrailingDistance
+         );
+
 
          // Never move SL backwards
          if(newSL > currentSL &&
             newSL > entryPrice)
          {
-            ModifyPositionSL(
-               ticket,
-               newSL
-            );
+            if(ModifyPositionSL(
+                  ticket,
+                  newSL
+               ))
+            {
+               Print(
+                  "BUY trailing SL: ",
+                  DoubleToString(
+                     newSL,
+                     PriceDigits()
+                  )
+               );
+            }
          }
       }
    }
 
-   // ===============================================================
-   // SELL POSITION
-   // ===============================================================
-   else
-   if(positionType == POSITION_TYPE_SELL)
+
+   //================================================================
+   // SELL
+   //================================================================
+
+   else if(positionType == POSITION_TYPE_SELL)
    {
       state = STATE_SELL;
 
-      // SELL profit is measured from ASK
-      double profitDistance =
-         entryPrice - ask;
+      // SELL profit is based on ASK
+      double profitDistance = entryPrice - ask;
 
-      // ------------------------------------------------------------
-      // Activate trailing after +$0.50
-      // ------------------------------------------------------------
+
+      // -------------------------------------------------------------
+      // Activate BE / trailing at +$0.50
+      // -------------------------------------------------------------
+
       if(profitDistance >= BreakevenTrigger)
       {
          trailingActive = true;
 
-         double newSL;
 
-         // ---------------------------------------------------------
+         // ----------------------------------------------------------
          // First move to BE
-         // ---------------------------------------------------------
-         if(currentSL > entryPrice ||
-            currentSL == 0.0)
-         {
-            newSL =
-               NormalizePrice(
-                  entryPrice
-               );
+         // ----------------------------------------------------------
 
-            ModifyPositionSL(
-               ticket,
-               newSL
+         if(currentSL == 0.0 ||
+            currentSL > entryPrice)
+         {
+            double breakEvenSL = NormalizePrice(
+               entryPrice
             );
 
-            // Refresh current SL
-            if(PositionSelectByTicket(ticket))
+            if(ModifyPositionSL(
+                  ticket,
+                  breakEvenSL
+               ))
             {
-               currentSL =
-                  PositionGetDouble(
-                     POSITION_SL
-                  );
+               currentSL = breakEvenSL;
+
+               Print(
+                  "SELL SL moved to BE: ",
+                  DoubleToString(
+                     breakEvenSL,
+                     PriceDigits()
+                  )
+               );
             }
          }
 
-         // ---------------------------------------------------------
-         // Dynamic trailing
+
+         // ----------------------------------------------------------
+         // Dynamic SELL trailing
          //
-         // SELL SL = current ASK + $0.50
-         // ---------------------------------------------------------
-         newSL =
-            NormalizePrice(
-               ask + TrailingDistance
-            );
+         // SL = current ASK + $0.50
+         // ----------------------------------------------------------
+
+         double newSL = NormalizePrice(
+            ask + TrailingDistance
+         );
+
 
          // Never move SL backwards
          if(
@@ -818,18 +767,29 @@ void ManagePosition()
             newSL < entryPrice
          )
          {
-            ModifyPositionSL(
-               ticket,
-               newSL
-            );
+            if(ModifyPositionSL(
+                  ticket,
+                  newSL
+               ))
+            {
+               Print(
+                  "SELL trailing SL: ",
+                  DoubleToString(
+                     newSL,
+                     PriceDigits()
+                  )
+               );
+            }
          }
       }
    }
 }
 
-//-------------------------------------------------------------------
+
+//==================================================================
 // MODIFY POSITION SL
-//-------------------------------------------------------------------
+//==================================================================
+
 bool ModifyPositionSL(
    ulong ticket,
    double newSL
@@ -838,21 +798,23 @@ bool ModifyPositionSL(
    if(!PositionSelectByTicket(ticket))
       return false;
 
-   double currentTP =
-      PositionGetDouble(
-         POSITION_TP
-      );
 
-   if(
-      !trade.PositionModify(
-         ticket,
-         newSL,
-         currentTP
-      )
-   )
+   double currentTP = PositionGetDouble(
+      POSITION_TP
+   );
+
+
+   bool result = trade.PositionModify(
+      ticket,
+      newSL,
+      currentTP
+   );
+
+
+   if(!result)
    {
       Print(
-         "Failed to modify SL."
+         "SL modification FAILED."
       );
 
       Print(
@@ -864,10 +826,7 @@ bool ModifyPositionSL(
          "Requested SL: ",
          DoubleToString(
             newSL,
-            (int)SymbolInfoInteger(
-               _Symbol,
-               SYMBOL_DIGITS
-            )
+            PriceDigits()
          )
       );
 
@@ -884,80 +843,83 @@ bool ModifyPositionSL(
       return false;
    }
 
+
    return true;
 }
 
-//-------------------------------------------------------------------
+
+//==================================================================
 // CHECK POSITION SL DISTANCE
-//-------------------------------------------------------------------
+//==================================================================
+
 bool CheckPositionSLDistance(
    long dealType,
    double sl
 )
 {
-   long stopsLevel =
-      SymbolInfoInteger(
-         _Symbol,
-         SYMBOL_TRADE_STOPS_LEVEL
-      );
+   long stopsLevel = SymbolInfoInteger(
+      _Symbol,
+      SYMBOL_TRADE_STOPS_LEVEL
+   );
 
-   long freezeLevel =
-      SymbolInfoInteger(
-         _Symbol,
-         SYMBOL_TRADE_FREEZE_LEVEL
-      );
+   long freezeLevel = SymbolInfoInteger(
+      _Symbol,
+      SYMBOL_TRADE_FREEZE_LEVEL
+   );
 
-   double point =
-      SymbolInfoDouble(
-         _Symbol,
-         SYMBOL_POINT
-      );
 
-   double minDistance =
-      MathMax(
-         stopsLevel,
-         freezeLevel
-      ) * point;
+   double point = SymbolInfoDouble(
+      _Symbol,
+      SYMBOL_POINT
+   );
 
-   double bid =
-      SymbolInfoDouble(
-         _Symbol,
-         SYMBOL_BID
-      );
 
-   double ask =
-      SymbolInfoDouble(
-         _Symbol,
-         SYMBOL_ASK
-      );
+   double minDistance = MathMax(
+      stopsLevel,
+      freezeLevel
+   ) * point;
+
+
+   double bid = SymbolInfoDouble(
+      _Symbol,
+      SYMBOL_BID
+   );
+
+   double ask = SymbolInfoDouble(
+      _Symbol,
+      SYMBOL_ASK
+   );
+
 
    double distance = 0.0;
 
-   // BUY SL is below BID
+
+   // BUY SL must be below BID
    if(dealType == DEAL_TYPE_BUY)
    {
-      distance =
-         bid - sl;
+      distance = bid - sl;
    }
 
-   // SELL SL is above ASK
-   else
-   if(dealType == DEAL_TYPE_SELL)
+
+   // SELL SL must be above ASK
+   else if(dealType == DEAL_TYPE_SELL)
    {
-      distance =
-         sl - ask;
+      distance = sl - ask;
    }
    else
    {
       return false;
    }
 
+
    return(distance >= minDistance);
 }
 
-//-------------------------------------------------------------------
-// CANCEL OPPOSITE PENDING ORDER
-//-------------------------------------------------------------------
+
+//==================================================================
+// CANCEL OPPOSITE PENDING ORDERS
+//==================================================================
+
 void CancelOppositeOrders()
 {
    for(
@@ -966,24 +928,31 @@ void CancelOppositeOrders()
       i--
    )
    {
-      ulong ticket =
-         OrderGetTicket(i);
+      ulong ticket = OrderGetTicket(i);
 
       if(ticket == 0)
          continue;
 
+
       if(!OrderSelect(ticket))
          continue;
 
-      string symbol =
-         OrderGetString(
-            ORDER_SYMBOL
-         );
 
-      long magic =
-         OrderGetInteger(
-            ORDER_MAGIC
-         );
+      string symbol = OrderGetString(
+         ORDER_SYMBOL
+      );
+
+      if(symbol != _Symbol)
+         continue;
+
+
+      long magic = OrderGetInteger(
+         ORDER_MAGIC
+      );
+
+      if(magic != (long)MagicNumber)
+         continue;
+
 
       ENUM_ORDER_TYPE type =
          (ENUM_ORDER_TYPE)
@@ -991,21 +960,21 @@ void CancelOppositeOrders()
             ORDER_TYPE
          );
 
-      if(symbol != _Symbol)
-         continue;
 
-      if(magic != (long)MagicNumber)
-         continue;
-
-      if(
-         type == ORDER_TYPE_BUY_STOP ||
-         type == ORDER_TYPE_SELL_STOP
-      )
+      if(type == ORDER_TYPE_BUY_STOP ||
+         type == ORDER_TYPE_SELL_STOP)
       {
-         if(!trade.OrderDelete(ticket))
+         if(trade.OrderDelete(ticket))
          {
             Print(
-               "Failed to delete pending order: ",
+               "Pending order cancelled: ",
+               ticket
+            );
+         }
+         else
+         {
+            Print(
+               "Failed to cancel pending order: ",
                ticket
             );
 
@@ -1019,24 +988,19 @@ void CancelOppositeOrders()
                trade.ResultRetcodeDescription()
             );
          }
-         else
-         {
-            Print(
-               "Pending order cancelled: ",
-               ticket
-            );
-         }
       }
    }
 
-   // Clear stored tickets
+
    buyStopTicket = 0;
    sellStopTicket = 0;
 }
 
-//-------------------------------------------------------------------
-// CHECK POSITIONS
-//-------------------------------------------------------------------
+
+//==================================================================
+// CHECK OUR POSITION
+//==================================================================
+
 bool HasOurPosition()
 {
    for(
@@ -1045,43 +1009,44 @@ bool HasOurPosition()
       i--
    )
    {
-      ulong ticket =
-         PositionGetTicket(i);
+      ulong ticket = PositionGetTicket(i);
 
       if(ticket == 0)
          continue;
 
+
       if(!PositionSelectByTicket(ticket))
          continue;
 
-      string symbol =
-         PositionGetString(
-            POSITION_SYMBOL
-         );
 
-      long magic =
-         PositionGetInteger(
-            POSITION_MAGIC
-         );
+      string symbol = PositionGetString(
+         POSITION_SYMBOL
+      );
 
-      if(
-         symbol == _Symbol &&
-         magic == (long)MagicNumber
-      )
-      {
-         // Make sure opposite pending orders are removed
-         CancelOppositeOrders();
+      if(symbol != _Symbol)
+         continue;
 
-         return true;
-      }
+
+      long magic = PositionGetInteger(
+         POSITION_MAGIC
+      );
+
+      if(magic != (long)MagicNumber)
+         continue;
+
+
+      return true;
    }
+
 
    return false;
 }
 
-//-------------------------------------------------------------------
-// GET POSITION TICKET
-//-------------------------------------------------------------------
+
+//==================================================================
+// GET OUR POSITION TICKET
+//==================================================================
+
 ulong GetOurPositionTicket()
 {
    for(
@@ -1090,40 +1055,44 @@ ulong GetOurPositionTicket()
       i--
    )
    {
-      ulong ticket =
-         PositionGetTicket(i);
+      ulong ticket = PositionGetTicket(i);
 
       if(ticket == 0)
          continue;
 
+
       if(!PositionSelectByTicket(ticket))
          continue;
 
-      string symbol =
-         PositionGetString(
-            POSITION_SYMBOL
-         );
 
-      long magic =
-         PositionGetInteger(
-            POSITION_MAGIC
-         );
+      string symbol = PositionGetString(
+         POSITION_SYMBOL
+      );
 
-      if(
-         symbol == _Symbol &&
-         magic == (long)MagicNumber
-      )
-      {
-         return ticket;
-      }
+      if(symbol != _Symbol)
+         continue;
+
+
+      long magic = PositionGetInteger(
+         POSITION_MAGIC
+      );
+
+      if(magic != (long)MagicNumber)
+         continue;
+
+
+      return ticket;
    }
+
 
    return 0;
 }
 
-//-------------------------------------------------------------------
-// CHECK PENDING ORDERS
-//-------------------------------------------------------------------
+
+//==================================================================
+// CHECK OUR PENDING ORDERS
+//==================================================================
+
 bool HasOurPendingOrders()
 {
    for(
@@ -1132,24 +1101,31 @@ bool HasOurPendingOrders()
       i--
    )
    {
-      ulong ticket =
-         OrderGetTicket(i);
+      ulong ticket = OrderGetTicket(i);
 
       if(ticket == 0)
          continue;
 
+
       if(!OrderSelect(ticket))
          continue;
 
-      string symbol =
-         OrderGetString(
-            ORDER_SYMBOL
-         );
 
-      long magic =
-         OrderGetInteger(
-            ORDER_MAGIC
-         );
+      string symbol = OrderGetString(
+         ORDER_SYMBOL
+      );
+
+      if(symbol != _Symbol)
+         continue;
+
+
+      long magic = OrderGetInteger(
+         ORDER_MAGIC
+      );
+
+      if(magic != (long)MagicNumber)
+         continue;
+
 
       ENUM_ORDER_TYPE type =
          (ENUM_ORDER_TYPE)
@@ -1157,100 +1133,108 @@ bool HasOurPendingOrders()
             ORDER_TYPE
          );
 
-      if(symbol != _Symbol)
-         continue;
 
-      if(magic != (long)MagicNumber)
-         continue;
-
-      if(
-         type == ORDER_TYPE_BUY_STOP ||
-         type == ORDER_TYPE_SELL_STOP
-      )
+      if(type == ORDER_TYPE_BUY_STOP ||
+         type == ORDER_TYPE_SELL_STOP)
       {
          return true;
       }
    }
 
+
    return false;
 }
 
-//-------------------------------------------------------------------
+
+//==================================================================
 // CHECK MINIMUM PENDING ORDER DISTANCE
-//-------------------------------------------------------------------
+//==================================================================
+
 bool CheckStopDistance(double price)
 {
-   long stopsLevel =
-      SymbolInfoInteger(
-         _Symbol,
-         SYMBOL_TRADE_STOPS_LEVEL
-      );
+   long stopsLevel = SymbolInfoInteger(
+      _Symbol,
+      SYMBOL_TRADE_STOPS_LEVEL
+   );
 
-   long freezeLevel =
-      SymbolInfoInteger(
-         _Symbol,
-         SYMBOL_TRADE_FREEZE_LEVEL
-      );
 
-   double point =
-      SymbolInfoDouble(
-         _Symbol,
-         SYMBOL_POINT
-      );
+   long freezeLevel = SymbolInfoInteger(
+      _Symbol,
+      SYMBOL_TRADE_FREEZE_LEVEL
+   );
 
-   double minDistance =
-      MathMax(
-         stopsLevel,
-         freezeLevel
-      ) * point;
 
-   double bid =
-      SymbolInfoDouble(
-         _Symbol,
-         SYMBOL_BID
-      );
+   double point = SymbolInfoDouble(
+      _Symbol,
+      SYMBOL_POINT
+   );
 
-   double ask =
-      SymbolInfoDouble(
-         _Symbol,
-         SYMBOL_ASK
-      );
 
-   double distance;
+   double minDistance = MathMax(
+      stopsLevel,
+      freezeLevel
+   ) * point;
+
+
+   double bid = SymbolInfoDouble(
+      _Symbol,
+      SYMBOL_BID
+   );
+
+
+   double ask = SymbolInfoDouble(
+      _Symbol,
+      SYMBOL_ASK
+   );
+
+
+   double distance = 0.0;
+
 
    // BUY STOP is above ASK
    if(price > ask)
    {
-      distance =
-         price - ask;
+      distance = price - ask;
    }
    else
    {
       // SELL STOP is below BID
-      distance =
-         bid - price;
+      distance = bid - price;
    }
+
 
    return(distance >= minDistance);
 }
 
-//-------------------------------------------------------------------
-// NORMALIZE PRICE
-//-------------------------------------------------------------------
-double NormalizePrice(double price)
+
+//==================================================================
+// PRICE DIGITS
+//==================================================================
+
+int PriceDigits()
 {
-   int digits =
+   return(
       (int)SymbolInfoInteger(
          _Symbol,
          SYMBOL_DIGITS
-      );
-
-   return NormalizeDouble(
-      price,
-      digits
+      )
    );
 }
 
+
+//==================================================================
+// NORMALIZE PRICE
+//==================================================================
+
+double NormalizePrice(double price)
+{
+   return NormalizeDouble(
+      price,
+      PriceDigits()
+   );
+}
+
+
 //+------------------------------------------------------------------+
-//| END OF GOLDTREND RIDER V1                                        |
+//| END                                                              |
 //+------------------------------------------------------------------+
